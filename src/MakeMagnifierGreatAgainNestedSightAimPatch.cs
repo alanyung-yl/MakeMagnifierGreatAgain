@@ -146,6 +146,20 @@ namespace MakeMagnifierGreatAgain
             }
         }
 
+        internal static ProceduralWeaponAnimation.SightNBone GetSelectedAim(
+            ProceduralWeaponAnimation animation)
+        {
+            var aims = animation != null ? animation.ScopeAimTransforms : null;
+            if (aims == null || aims.Count == 0)
+            {
+                return null;
+            }
+
+            // AimIndex also reads the firearm's state. Do not touch it until
+            // assembly has provided at least one aim entry.
+            return ScopeAimSelection.GetCurrent(aims, animation.AimIndex);
+        }
+
         internal static ProceduralWeaponAnimation.SightNBone FindMagnifierAim(
             ProceduralWeaponAnimation animation)
         {
@@ -2705,9 +2719,7 @@ namespace MakeMagnifierGreatAgain
             out EpicRuntimeAimSnapshot __state)
         {
             __state = default;
-            var selectedAim = __instance != null
-                ? __instance.CurrentScope
-                : null;
+            var selectedAim = NestedSightAimPatch.GetSelectedAim(__instance);
             var epicRuntimeState = selectedAim != null
                 ? EpicHighG33RuntimeState.FindForRuntimeAim(
                     selectedAim.Bone)
@@ -2770,7 +2782,7 @@ namespace MakeMagnifierGreatAgain
                 return false;
             }
 
-            var aim = __instance != null ? __instance.CurrentScope : null;
+            var aim = NestedSightAimPatch.GetSelectedAim(__instance);
             var guard = aim != null && aim.Bone != null
                 ? aim.Bone.GetComponent<SkeetIrAimBonePoseGuard>()
                 : null;
@@ -5161,7 +5173,8 @@ namespace MakeMagnifierGreatAgain
             if (magnifierAim == null
                 || !__instance.IsAiming
                 || !__instance.FirstPersonPointOfView
-                || !ReferenceEquals(__instance.CurrentScope, magnifierAim))
+                || !ReferenceEquals(
+                    NestedSightAimPatch.GetSelectedAim(__instance), magnifierAim))
             {
                 return;
             }
@@ -5184,6 +5197,21 @@ namespace MakeMagnifierGreatAgain
             {
                 manager.OnOpticSightEnabled(optic);
             }
+
+            var correction = optic.GetComponent<G33FovCorrection>();
+            if (NestedSightAimPatch.IsWithinSkeetIr(cache.transform))
+            {
+                // A pooled G33 can return as a clip-on with its own compositor.
+                if (correction != null)
+                {
+                    correction.enabled = false;
+                }
+                return;
+            }
+
+            correction ??= optic.gameObject.AddComponent<G33FovCorrection>();
+            correction.Configure(__instance, magnifierAim, optic);
+            correction.enabled = true;
         }
     }
 }

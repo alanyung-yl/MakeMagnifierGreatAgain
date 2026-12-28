@@ -1,4 +1,5 @@
 using BepInEx;
+using BepInEx.Configuration;
 using HarmonyLib;
 
 namespace MakeMagnifierGreatAgain
@@ -8,9 +9,11 @@ namespace MakeMagnifierGreatAgain
     {
         public const string PluginGuid = "com.alanyung-yl.makemagnifiergreatagain";
         public const string PluginName = "MakeMagnifierGreatAgain";
-        public const string PluginVersion = "0.7.1";
+        public const string PluginVersion = "0.7.3";
 
         internal static MakeMagnifierGreatAgainPlugin Instance { get; private set; }
+        internal static ConfigEntry<bool> CorrectG33Fov { get; private set; }
+        internal static ConfigEntry<bool> Keep553NearPlane { get; private set; }
 
         internal static void LogInfo(string message)
         {
@@ -30,6 +33,10 @@ namespace MakeMagnifierGreatAgain
         private void Awake()
         {
             Instance = this;
+            CorrectG33Fov = Config.Bind("Optics", "CorrectG33Fov", true,
+                "Correct 3x G33 reticle drift and compensate for alignment and clipping on EpicAIO magnifiers. Disable to compare with 0.7.2.");
+            Keep553NearPlane = Config.Bind("Diagnostics", "Keep553NearPlane", true,
+                "Keep the original 3x camera clipping distance for the EOTech 553 on the tan G33 and both FTC mounts. Disable to compare with RC2 while CorrectG33Fov stays on.");
             new Harmony(PluginGuid).PatchAll();
             Logger.LogInfo(
                 $"{PluginName} {PluginVersion} loaded. " +

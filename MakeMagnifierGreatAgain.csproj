@@ -7,7 +7,7 @@
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <AssemblyName>MakeMagnifierGreatAgain</AssemblyName>
     <RootNamespace>MakeMagnifierGreatAgain</RootNamespace>
-    <Version>0.7.1</Version>
+    <Version>0.7.3</Version>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
     <OutputPath>bin\$(Configuration)\client\</OutputPath>
@@ -48,6 +48,9 @@
   <ItemGroup>
     <Compile Include="src\MakeMagnifierGreatAgainPlugin.cs" />
     <Compile Include="src\SkeetIrIds.cs" />
+    <Compile Include="src\ScopeAimSelection.cs" />
+    <Compile Include="src\G33FovCorrection.cs" />
+    <Compile Include="src\G33ReticleProjection.cs" />
     <Compile Include="src\MakeMagnifierGreatAgainEpicHighG33PrefabPatch.cs" />
     <Compile Include="src\MakeMagnifierGreatAgainNestedSightAimPatch.cs" />
     <Compile Include="src\MakeMagnifierGreatAgainSkeetFastRiserPatch.cs" />

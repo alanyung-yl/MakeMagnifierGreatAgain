@@ -925,9 +925,7 @@ namespace MakeMagnifierGreatAgain
                 MakeMagnifierGreatAgainPlugin.LogInfo(
                     "Calibrated the adapted Unity G33 optic-camera FOV from "
                     + originalFieldOfView.ToString("0.####") + " to "
-                    + fieldOfView.ToString("0.####")
-                    + "; the child reticle keeps its native projection and "
-                    + "point of aim.");
+                    + fieldOfView.ToString("0.####") + ".");
             }
         }
 
@@ -1154,8 +1152,7 @@ namespace MakeMagnifierGreatAgain
                 MakeMagnifierGreatAgainPlugin.LogInfo(
                     "Scaled the adapted Unity G33 3x reticle artwork to "
                     + (CenteredReticleArtworkScale * 100f).ToString("0.#")
-                    + "% around UV center 0.5 while retaining native "
-                    + "_MarkScale, _MarkShift, and the normal 1x material.");
+                    + "% around UV center 0.5. The 1x material is unchanged.");
             }
         }
 
@@ -1582,18 +1579,27 @@ namespace MakeMagnifierGreatAgain
             }
 
             var cameraManager = CameraManager.Instance;
+            // onPreCull also runs for depth and reflection cameras while a map
+            // is loading. Reject them before inspecting the player's aim state.
+            if (cameraManager == null
+                || !ReferenceEquals(cameraManager.Camera, camera))
+            {
+                return false;
+            }
+
             var player = EFT.GamePlayerOwner.MyPlayer;
             var animation = player != null
                 ? player.ProceduralWeaponAnimation
                 : null;
-            var selectedAim = animation != null
-                ? animation.CurrentScope
-                : null;
-            return cameraManager != null
-                && ReferenceEquals(cameraManager.Camera, camera)
-                && animation.IsAiming
-                && animation.FirstPersonPointOfView
-                && selectedAim != null
+            if (animation == null
+                || !animation.IsAiming
+                || !animation.FirstPersonPointOfView)
+            {
+                return false;
+            }
+
+            var selectedAim = NestedSightAimPatch.GetSelectedAim(animation);
+            return selectedAim != null
                 && ReferenceEquals(selectedAim.Bone, aimBone);
         }
 

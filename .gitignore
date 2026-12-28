@@ -26,5 +26,8 @@ Thumbs.db
 # Local design and AI handoff notes
 docs/
 
+# Test scripts
+tests/
+
 # Private Unity development assets
 unity/
