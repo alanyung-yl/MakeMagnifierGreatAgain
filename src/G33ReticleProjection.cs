@@ -39,28 +39,64 @@ namespace MakeMagnifierGreatAgain
             return true;
         }
 
-        // The near plane is shared by the entire scene. Only shorten it
-        // when the mark approaches it, allowing a margin for tilted glass.
-        internal static float NearPlaneForMark(float near, float depth)
+        // CW FX/Collimator's UV span per viewing angle is proportional to
+        // (eye.y - glassY) / (scale * (eye.y - shift.y) - glassY).
+        // Apply the user's multiplier to the width at the original rail
+        // position. Keep the same glass vertex under the center of the mark.
+        internal static bool TryScaleMark(
+            Vector3 eye, float glassY, float railDeltaY, float scale, float multiplier,
+            ref Vector4 shift, out float adjusted)
         {
-            return depth > 0.001f && float.IsFinite(depth)
-                ? Mathf.Min(near, Mathf.Max(0.001f, depth * 0.9f))
-                : near;
+            adjusted = scale;
+            if (Mathf.Abs(railDeltaY) <= 1e-6f)
+            {
+                if (multiplier == 1f)
+                    return false;
+                railDeltaY = 0f;
+            }
+            var now = eye.y - glassY;
+            var original = now + railDeltaY;
+            if (!(multiplier > 0f) || !(scale > 0.0001f)
+                || !(Mathf.Abs(now) > 0.001f) || !(Mathf.Abs(original) > 0.001f)
+                || !(now * original > 0f) || !(Mathf.Abs(shift.y) > 0.0001f))
+                return false;
+
+            var width = scale * (eye.y + railDeltaY - shift.y) - glassY;
+            var next = (width * (now / original) * multiplier + glassY) / (eye.y - shift.y);
+            if (!(next > 0.0001f) || !float.IsFinite(next))
+                return false;
+
+            var x = eye.x - (eye.x - shift.x) * (scale / next);
+            var z = eye.z - (eye.z - shift.z) * (scale / next);
+            if (!float.IsFinite(x) || !float.IsFinite(z))
+                return false;
+
+            shift.x = x;
+            shift.z = z;
+            adjusted = next;
+            return true;
         }
 
-        // Move the 553's mark-only plane past the existing near plane. A
+        // Leave some clearance for the edges of a tilted mark.
+        private const float Clearance = 0.9f;
+
+        internal static bool NeedsClearance(float near, float depth)
+        {
+            return depth > 0.001f && depth * Clearance < near && float.IsFinite(near);
+        }
+
+        // Move only the reticle mesh past the existing near plane. A
         // uniform scale about the eye multiplies every camera-to-vertex ray
         // by the same factor. Both screen coordinates and the eye in shader
         // object space stay unchanged, even under EFT's stretched parents.
-        internal static float Reproject553(
+        internal static float ReprojectMark(
             float near, float depth, Vector3 eye, Quaternion rotation,
             ref Vector3 position, ref Vector3 scale)
         {
-            var adjusted = NearPlaneForMark(near, depth);
-            if (!(adjusted > 0f && adjusted < near) || !float.IsFinite(near))
+            if (!NeedsClearance(near, depth))
                 return depth;
 
-            var factor = near / adjusted;
+            var factor = near / (depth * Clearance);
             var eyeOffset = rotation * Vector3.Scale(scale, eye);
             position += (1f - factor) * eyeOffset;
             scale *= factor;

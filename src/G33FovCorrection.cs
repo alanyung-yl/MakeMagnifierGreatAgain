@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using EFT.Animations;
 using EFT.CameraControl;
 using UnityEngine;
@@ -14,14 +15,18 @@ namespace MakeMagnifierGreatAgain
         private static readonly int ReticleMask = Shader.PropertyToID("_ReticleMaskRTransparencyA");
         private static readonly int ReticleSize = Shader.PropertyToID("_ReticleSizeAdjustment");
         private static readonly int ZAxisProjection = Shader.PropertyToID("_ZAxisProjection");
+        private static readonly System.Type CustomizedMod =
+            HarmonyLib.AccessTools.TypeByName("WeaponCustomizer.CustomizedMod");
+        private readonly List<(Transform Slot, Vector3 Original)> _railSlots =
+            new List<(Transform, Vector3)>();
         private ProceduralWeaponAnimation _animation;
         private ProceduralWeaponAnimation.SightNBone _aim;
         private OpticSight _optic;
         private ScopePrefabCache _child;
         private bool _adapted;
-        private bool _adapted553;
         private CollimatorSight _sight;
         private MeshRenderer _epicReticle;
+        private Renderer _isolatedMark;
         private MaterialPropertyBlock _saved;
         private MaterialPropertyBlock _temporary;
         private Renderer _changed;
@@ -31,7 +36,6 @@ namespace MakeMagnifierGreatAgain
         private Vector3 _savedPosition;
         private Vector3 _savedScale;
         private Camera _camera;
-        private float _savedNear;
         private Shader _collimatorShader;
         private string _loggedPath;
 
@@ -44,8 +48,38 @@ namespace MakeMagnifierGreatAgain
             _adapted = EpicHighG33RuntimeState.IsAdaptedUnityG33(aim.ScopePrefabCache);
             _child = NestedSightAimPatch.FindCollapsedG33ChildAim(
                 animation, aim.ScopePrefabCache)?.ScopePrefabCache;
-            _adapted553 = _adapted && _child != null
-                && _child.name.StartsWith("scope_all_eotech_553", System.StringComparison.OrdinalIgnoreCase);
+            CaptureRailSlots(aim.ScopePrefabCache.transform);
+        }
+
+        // Weapon Customizer moves the slot bones, including those on risers.
+        // Read the authored positions at activation, never from the first ADS
+        // frame, which can already contain a saved weapon preset.
+        private void CaptureRailSlots(Transform host)
+        {
+            _railSlots.Clear();
+            if (_child == null || CustomizedMod == null)
+                return;
+
+            for (var slot = _child.transform; slot != null && slot != host; slot = slot.parent)
+            {
+                var mod = slot.GetComponent(CustomizedMod);
+                if (mod == null)
+                    continue;
+                var data = CustomizedMod.GetProperty("Customization")?.GetValue(mod);
+                if (data?.GetType().GetField("OriginalPosition")?.GetValue(data) is Vector3 original)
+                    _railSlots.Add((slot, original));
+            }
+        }
+
+        private float RailDeltaY(Renderer glass)
+        {
+            var delta = Vector3.zero;
+            foreach (var (slot, original) in _railSlots)
+            {
+                if (slot != null && slot.parent != null)
+                    delta += slot.parent.TransformVector(slot.localPosition - original);
+            }
+            return glass.worldToLocalMatrix.MultiplyVector(delta).y;
         }
 
         private void OnEnable()
@@ -85,26 +119,31 @@ namespace MakeMagnifierGreatAgain
             }
 
             var player = EFT.GamePlayerOwner.MyPlayer;
-            if (player != null && (player.ProceduralWeaponAnimation != _animation
-                || (!_adapted && player.RibcageScaleCurrent >= 1f)))
-            {
+            if (player != null && player.ProceduralWeaponAnimation != _animation)
                 return;
-            }
 
             var sight = CurrentMode(_child)?.CollimatorSight;
             if (sight == null || !sight.isActiveAndEnabled)
                 return;
+            var multiplier = MakeMagnifierGreatAgainPlugin.ReticleSizeMultiplier(player, _adapted);
+            if (multiplier == 1f && !_adapted && _railSlots.Count == 0
+                && player != null && player.RibcageScaleCurrent >= 1f)
+                return;
+
             if (_sight != sight)
             {
                 _sight = sight;
                 _epicReticle = FindEpicReticle(sight.transform);
+                var mark = _epicReticle != null ? _epicReticle : sight.CollimatorMeshRenderer;
+                _isolatedMark = mark != null && mark.sharedMaterials.Length == 1
+                    && (mark == _epicReticle || mark.transform == sight.transform) ? mark : null;
                 _loggedPath = null;
             }
 
             if (_epicReticle != null)
-                CorrectEpicReticle(camera);
+                CorrectEpicReticle(camera, multiplier);
             else
-                CorrectCollimator(camera, sight.CollimatorMeshRenderer);
+                CorrectCollimator(camera, sight.CollimatorMeshRenderer, multiplier);
         }
 
         // CompM5, LCO and 551 use an invisible "Reticle Surrogate" on
@@ -130,7 +169,20 @@ namespace MakeMagnifierGreatAgain
                 && renderer.gameObject.activeInHierarchy;
         }
 
-        private void CorrectEpicReticle(Camera camera)
+        // Preserve indexed overrides, falling back to renderer-wide values
+        // only when there is no block for material zero. Restore after PiP.
+        private void ReadProperties(Renderer renderer)
+        {
+            _saved ??= new MaterialPropertyBlock();
+            _temporary ??= new MaterialPropertyBlock();
+            renderer.GetPropertyBlock(_saved, 0);
+            if (_saved.isEmpty)
+                renderer.GetPropertyBlock(_temporary);
+            else
+                renderer.GetPropertyBlock(_temporary, 0);
+        }
+
+        private void CorrectEpicReticle(Camera camera, float multiplier)
         {
             if (!Visible(_epicReticle))
                 return;
@@ -149,16 +201,29 @@ namespace MakeMagnifierGreatAgain
                     mesh.parent.InverseTransformVector(direction), out var rotation))
                 return;
 
-            var depth = Vector3.Dot(mesh.position - camera.transform.position, camera.transform.forward);
-            if (!(depth > 0f))
-                return;
+            // Epic uses angular size on the visible child, independent of
+            // the surrogate collimator and the sight's rail position.
+            if (multiplier != 1f)
+            {
+                ReadProperties(_epicReticle);
+                var size = _temporary.HasFloat(ReticleSize)
+                    ? _temporary.GetFloat(ReticleSize) : material.GetFloat(ReticleSize);
+                _temporary.SetFloat(ReticleSize, size * multiplier);
+                _changed = _epicReticle;
+                _epicReticle.SetPropertyBlock(_temporary, 0);
+            }
+
             _rotated = mesh;
             _savedRotation = original;
             mesh.localRotation = rotation;
-            BeginPass(camera, depth, "Epic red dot");
+            // The Epic shader already sizes the mark by view angle. Its
+            // visible plane can be offset from the pivot (e.g. the MRO).
+            var center = mesh.TransformPoint(_epicReticle.localBounds.center);
+            var depth = Vector3.Dot(center - camera.transform.position, camera.transform.forward);
+            BeginPass(camera, _epicReticle, depth, "Epic red dot");
         }
 
-        private void CorrectCollimator(Camera camera, Renderer glass)
+        private void CorrectCollimator(Camera camera, Renderer glass, float multiplier)
         {
             var weapon = _animation.HandsContainer?.Weapon;
             if (!Visible(glass) || weapon == null)
@@ -179,15 +244,7 @@ namespace MakeMagnifierGreatAgain
                 _collimatorShader = material.shader;
             }
 
-            // Per-material overrides take precedence over renderer-wide ones.
-            // Leave the renderer-wide block and shared material untouched.
-            _saved ??= new MaterialPropertyBlock();
-            _temporary ??= new MaterialPropertyBlock();
-            glass.GetPropertyBlock(_saved, 0);
-            if (_saved.isEmpty)
-                glass.GetPropertyBlock(_temporary);
-            else
-                glass.GetPropertyBlock(_temporary, 0);
+            ReadProperties(glass);
 
             var shift = _temporary.HasVector(MarkShift)
                 ? _temporary.GetVector(MarkShift) : material.GetVector(MarkShift);
@@ -215,26 +272,45 @@ namespace MakeMagnifierGreatAgain
                     }
                 }
             }
-            else if (!G33ReticleProjection.TryCorrectShift(eye, glass.localBounds.center.y,
-                    scale, shift, glass.localToWorldMatrix, glass.worldToLocalMatrix,
-                    weapon.worldToLocalMatrix, weapon.rotation, out corrected))
+            else
             {
-                return;
+                var shifted = G33ReticleProjection.TryCorrectShift(eye, glass.localBounds.center.y,
+                    scale, shift, glass.localToWorldMatrix, glass.worldToLocalMatrix,
+                    weapon.worldToLocalMatrix, weapon.rotation, out corrected);
+                if (!shifted && _railSlots.Count == 0 && multiplier == 1f)
+                    return;
+                if (_railSlots.Count > 0)
+                {
+                    var center = glass.transform.TransformPoint(glass.localBounds.center);
+                    depth = Vector3.Dot(center - camera.transform.position, camera.transform.forward);
+                }
             }
 
+            if ((_railSlots.Count > 0 || multiplier != 1f) && G33ReticleProjection.TryScaleMark(
+                    eye, glass.localBounds.center.y, _railSlots.Count > 0 ? RailDeltaY(glass) : 0f,
+                    scale, multiplier, ref corrected, out var adjusted))
+                _temporary.SetFloat(MarkScale, adjusted);
             _temporary.SetVector(MarkShift, corrected);
             _changed = glass;
             glass.SetPropertyBlock(_temporary, 0);
+            BeginPass(camera, glass, depth, "CW FX/Collimator");
+        }
 
-            // Only the 553's separate linza carries the mark. Its tinted
-            // windows and housing share a different renderer and stay put.
-            var plane = glass.transform;
-            if (_adapted553 && plane == _sight.transform
+        private void BeginPass(Camera camera, Renderer mark, float depth, string path)
+        {
+            _camera = camera;
+            var plane = mark.transform;
+            var drawDepth = depth;
+            // Leave camera clipping, physical glass, mounts and housing alone.
+            // Both supported shaders use a dedicated leaf for the visible mark.
+            if ((_adapted || _railSlots.Count > 0) && mark == _isolatedMark
+                && G33ReticleProjection.NeedsClearance(camera.nearClipPlane, depth)
                 && plane != _child.transform && plane.childCount == 0)
             {
                 var position = plane.localPosition;
                 var size = plane.localScale;
-                var drawDepth = G33ReticleProjection.Reproject553(camera.nearClipPlane,
+                var eye = plane.InverseTransformPoint(camera.transform.position);
+                drawDepth = G33ReticleProjection.ReprojectMark(camera.nearClipPlane,
                     depth, eye, plane.localRotation, ref position, ref size);
                 if (drawDepth > depth)
                 {
@@ -244,33 +320,15 @@ namespace MakeMagnifierGreatAgain
                     plane.localPosition = position;
                     plane.localScale = size;
                 }
-                BeginPass(camera, depth, "553 fixed near plane", drawDepth);
-                return;
-            }
-            BeginPass(camera, depth, "CW FX/Collimator");
-        }
-
-        private void BeginPass(Camera camera, float depth, string path, float? drawDepth = null)
-        {
-            _camera = camera;
-            if (_adapted && !drawDepth.HasValue)
-            {
-                var near = camera.nearClipPlane;
-                var adjusted = G33ReticleProjection.NearPlaneForMark(near, depth);
-                if (adjusted < near)
-                {
-                    _savedNear = near;
-                    camera.nearClipPlane = adjusted;
-                }
             }
             if (_loggedPath != path)
             {
                 _loggedPath = path;
-                var detail = _adapted
-                    ? $", mark depth {depth * 1000:F1} mm, near plane {camera.nearClipPlane * 1000:F1} mm"
+                var detail = _adapted || _railSlots.Count > 0
+                    ? $", mark depth {depth * 1000:F1} mm, near plane {camera.nearClipPlane * 1000:F1} mm, drawn at {drawDepth * 1000:F1} mm"
                     : "";
-                if (drawDepth.HasValue)
-                    detail += $", drawn at {drawDepth.Value * 1000:F1} mm";
+                if (_railSlots.Count > 0 && mark != _epicReticle)
+                    detail += $", rail offset {RailDeltaY(mark) * 1000:F1} mm";
                 MakeMagnifierGreatAgainPlugin.LogInfo(
                     $"G33 3x FOV correction active for {_child.name} on {camera.name} ({path}{detail}).");
             }
@@ -284,8 +342,6 @@ namespace MakeMagnifierGreatAgain
 
         private void Restore()
         {
-            if (_savedNear > 0f && _camera != null)
-                _camera.nearClipPlane = _savedNear;
             if (_reprojected != null)
             {
                 _reprojected.localPosition = _savedPosition;
@@ -295,7 +351,6 @@ namespace MakeMagnifierGreatAgain
                 _rotated.localRotation = _savedRotation;
             if (_changed != null)
                 _changed.SetPropertyBlock(_saved.isEmpty ? null : _saved, 0);
-            _savedNear = 0f;
             _reprojected = null;
             _rotated = null;
             _changed = null;

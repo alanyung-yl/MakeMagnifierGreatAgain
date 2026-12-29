@@ -52,6 +52,17 @@ Use your configured EFT keybinds:
 
 The exact behavior depends on the sights attached to your weapon.
 
+### G33 reticle size at 3×
+
+Open the BepInEx Configuration Manager (F12 by default) and select **MakeMagnifierGreatAgain**. Each primary weapon slot has two sliders. Changes apply while aiming through the magnifier.
+
+| Weapon slot | Black G33 slider | Tan G33 and both FTCs slider |
+| --- | --- | --- |
+| 1 – On sling | Black flip-to-side G33 | Tan G33, FTC black, FTC tan |
+| 2 – On back | Black flip-to-side G33 | Tan G33, FTC black, FTC tan |
+
+All four sliders range from 25% to 200%. Use 100% for the default size at your current FOV. If you move a weapon between slots, it uses the destination slot's settings. The sliders leave 1× sights, standalone optics, SkeetIR and magnification unchanged.
+
 ## Compatibility and known issues
 
 - **G33 aiming alignment:** Testing suggests that point of aim (POA) and point of impact (POI) are slightly off with certain combinations when an MMGA G33 is in use. The cause is still being investigated.
