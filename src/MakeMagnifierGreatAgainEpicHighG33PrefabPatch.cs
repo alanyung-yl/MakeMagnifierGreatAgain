@@ -683,6 +683,8 @@ namespace MakeMagnifierGreatAgain
             internal bool CollimatorEnabled;
             internal MeshRenderer CollimatorRenderer;
             internal bool CollimatorRendererEnabled;
+            internal GameObject ReticleObject;
+            internal bool ReticleActiveSelf;
             internal EFT.CameraControl.ScopeData ScopeData;
             internal EFT.CameraControl.ScopeReticle ScopeReticle;
             internal Material LensMaterial;
@@ -1388,7 +1390,23 @@ namespace MakeMagnifierGreatAgain
                 var collimatorRenderer = collimator != null
                     ? collimator.CollimatorMeshRenderer
                     : null;
+                // The 1x mode can still be inactive before CollimatorSight.Awake.
+                if (collimator != null && collimatorRenderer == null)
+                {
+                    collimatorRenderer = collimator.GetComponent<MeshRenderer>();
+                }
                 var optic = mode != null ? mode.OpticSight : null;
+                // All three EpicAIO pairs have a dedicated mark directly under
+                // the 1x mode. Never deactivate a mode, mount, or attached sight.
+                GameObject reticleObject = null;
+                if (optic == null && collimator != null && collimatorRenderer != null
+                    && collimatorRenderer.gameObject == collimator.gameObject
+                    && mode.ModeGameObject != null
+                    && collimator.transform.parent == mode.ModeGameObject.transform
+                    && collimator.transform.childCount == 0)
+                {
+                    reticleObject = collimator.gameObject;
+                }
                 var scopeData = optic != null ? optic.ScopeData : null;
                 var lensMaterial = optic != null && optic.LensRenderer != null
                     ? optic.LensRenderer.material
@@ -1405,6 +1423,8 @@ namespace MakeMagnifierGreatAgain
                     CollimatorRenderer = collimatorRenderer,
                     CollimatorRendererEnabled = collimatorRenderer != null
                         && collimatorRenderer.enabled,
+                    ReticleObject = reticleObject,
+                    ReticleActiveSelf = reticleObject != null && reticleObject.activeSelf,
                     ScopeData = scopeData,
                     ScopeReticle = scopeData != null
                         ? scopeData.Reticle
@@ -1442,6 +1462,13 @@ namespace MakeMagnifierGreatAgain
                 if (donor.CollimatorRenderer != null)
                 {
                     donor.CollimatorRenderer.enabled = false;
+                }
+                // Total Optimization's PlayerWeaponSentinel re-enables weapon
+                // renderers every LateUpdate, including inactive descendants.
+                // Keep the mark itself inactive across EFT's parent mode flips.
+                if (donor.ReticleObject != null)
+                {
+                    donor.ReticleObject.SetActive(false);
                 }
                 if (donor.ScopeData != null)
                 {
@@ -1483,6 +1510,10 @@ namespace MakeMagnifierGreatAgain
                 {
                     donor.CollimatorRenderer.enabled =
                         donor.CollimatorRendererEnabled;
+                }
+                if (donor.ReticleObject != null)
+                {
+                    donor.ReticleObject.SetActive(donor.ReticleActiveSelf);
                 }
                 if (donor.ScopeData != null)
                 {

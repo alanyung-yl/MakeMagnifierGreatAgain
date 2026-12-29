@@ -77,7 +77,6 @@ namespace MakeMagnifierGreatAgain
                 || _optic == null || optics.CurrentOpticSight != _optic
                 || !_optic.isActiveAndEnabled || _animation == null
                 || !_animation.IsAiming || !_animation.FirstPersonPointOfView
-                || !MakeMagnifierGreatAgainPlugin.CorrectG33Fov.Value
                 || _aim == null || NestedSightAimPatch.GetSelectedAim(_animation) != _aim
                 || _child == null || CurrentMode(_aim.ScopePrefabCache)?.OpticSight != _optic
                 || !_child.transform.IsChildOf(_aim.ScopePrefabCache.transform))
@@ -230,8 +229,8 @@ namespace MakeMagnifierGreatAgain
             // Only the 553's separate linza carries the mark. Its tinted
             // windows and housing share a different renderer and stay put.
             var plane = glass.transform;
-            if (_adapted553 && MakeMagnifierGreatAgainPlugin.Keep553NearPlane.Value
-                && plane == _sight.transform && plane != _child.transform && plane.childCount == 0)
+            if (_adapted553 && plane == _sight.transform
+                && plane != _child.transform && plane.childCount == 0)
             {
                 var position = plane.localPosition;
                 var size = plane.localScale;
