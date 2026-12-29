@@ -61,7 +61,9 @@ Open the BepInEx Configuration Manager (F12 by default) and select **MakeMagnifi
 | 1 – On sling | Black flip-to-side G33 | Tan G33, FTC black, FTC tan |
 | 2 – On back | Black flip-to-side G33 | Tan G33, FTC black, FTC tan |
 
-All four sliders range from 25% to 200%. Use 100% for the default size at your current FOV. If you move a weapon between slots, it uses the destination slot's settings. The sliders leave 1× sights, standalone optics, SkeetIR and magnification unchanged.
+All four sliders range from 25% to 200%. Use 100% for the default size at your current FOV. If you move a weapon between slots, it uses the destination slot's settings.
+
+The same sliders apply when the G33 and its sight are mounted on a SkeetIR, with thermal vision on or off. They change only the MMGA G33's 3× reticle size. The 1× view, magnification and sights mounted directly on the SkeetIR stay unchanged.
 
 ## Compatibility and known issues
 

@@ -27,9 +27,7 @@ namespace MakeMagnifierGreatAgain
         private CollimatorSight _sight;
         private MeshRenderer _epicReticle;
         private Renderer _isolatedMark;
-        private MaterialPropertyBlock _saved;
-        private MaterialPropertyBlock _temporary;
-        private Renderer _changed;
+        private readonly MarkOverride _mark = new MarkOverride();
         private Transform _rotated;
         private Quaternion _savedRotation;
         private Transform _reprojected;
@@ -95,7 +93,7 @@ namespace MakeMagnifierGreatAgain
             Restore();
         }
 
-        private static ScopePrefabCache.ScopeModeInfo CurrentMode(ScopePrefabCache cache)
+        internal static ScopePrefabCache.ScopeModeInfo CurrentMode(ScopePrefabCache cache)
         {
             var mode = cache != null ? cache.CurrentModeId : -1;
             return mode >= 0 && mode < cache.ModesCount ? cache.GetScopeModeInfo(mode) : null;
@@ -148,7 +146,7 @@ namespace MakeMagnifierGreatAgain
 
         // CompM5, LCO and 551 use an invisible "Reticle Surrogate" on
         // the CollimatorSight. The visible mark is a separate child mesh.
-        private static MeshRenderer FindEpicReticle(Transform parent)
+        internal static MeshRenderer FindEpicReticle(Transform parent)
         {
             for (var i = 0; i < parent.childCount; i++)
             {
@@ -169,17 +167,99 @@ namespace MakeMagnifierGreatAgain
                 && renderer.gameObject.activeInHierarchy;
         }
 
-        // Preserve indexed overrides, falling back to renderer-wide values
-        // only when there is no block for material zero. Restore after PiP.
-        private void ReadProperties(Renderer renderer)
+        // Each camera pass owns its overrides. Never edit a shared sight material.
+        internal sealed class MarkOverride
         {
-            _saved ??= new MaterialPropertyBlock();
-            _temporary ??= new MaterialPropertyBlock();
-            renderer.GetPropertyBlock(_saved, 0);
-            if (_saved.isEmpty)
-                renderer.GetPropertyBlock(_temporary);
-            else
-                renderer.GetPropertyBlock(_temporary, 0);
+            private MaterialPropertyBlock _saved;
+            private MaterialPropertyBlock _temporary;
+            private Renderer _changed;
+
+            private MaterialPropertyBlock Read(Renderer renderer)
+            {
+                _saved ??= new MaterialPropertyBlock();
+                _temporary ??= new MaterialPropertyBlock();
+                renderer.GetPropertyBlock(_saved, 0);
+                if (_saved.isEmpty)
+                    renderer.GetPropertyBlock(_temporary);
+                else
+                    renderer.GetPropertyBlock(_temporary, 0);
+                return _temporary;
+            }
+
+            internal MaterialPropertyBlock ReadCollimator(Renderer renderer, Material material,
+                out Vector4 shift, out float scale)
+            {
+                var properties = Read(renderer);
+                shift = properties.HasVector(MarkShift)
+                    ? properties.GetVector(MarkShift) : material.GetVector(MarkShift);
+                scale = properties.HasFloat(MarkScale)
+                    ? properties.GetFloat(MarkScale) : material.GetFloat(MarkScale);
+                return properties;
+            }
+
+            internal void Apply(Renderer renderer)
+            {
+                _changed = renderer;
+                renderer.SetPropertyBlock(_temporary, 0);
+            }
+
+            internal void Restore()
+            {
+                if (_changed != null)
+                    _changed.SetPropertyBlock(_saved.isEmpty ? null : _saved, 0);
+                _changed = null;
+            }
+
+            internal void ScaleEpic(Renderer renderer, float multiplier)
+            {
+                var material = renderer.sharedMaterial;
+                if (multiplier == 1f || material == null || !material.HasProperty(ReticleSize))
+                    return;
+                var properties = Read(renderer);
+                var size = properties.HasFloat(ReticleSize)
+                    ? properties.GetFloat(ReticleSize) : material.GetFloat(ReticleSize);
+                properties.SetFloat(ReticleSize, size * multiplier);
+                Apply(renderer);
+            }
+
+            // SkeetIR owns alignment. Scale the live mark for daylight, or
+            // supply only the two overrides for its post-thermal DrawMesh.
+            internal MaterialPropertyBlock ScaleClipOn(Camera camera, Renderer glass,
+                Material projected, float multiplier)
+            {
+                if (glass == null || multiplier == 1f)
+                    return null;
+                var material = projected != null ? projected : glass.sharedMaterial;
+                if (material == null || !material.HasProperty(MarkShift)
+                    || !material.HasProperty(MarkScale))
+                    return null;
+
+                Vector4 shift;
+                float scale;
+                if (projected != null)
+                {
+                    // The overlay has its own material and never consumes
+                    // property blocks from the hidden live renderer.
+                    _temporary ??= new MaterialPropertyBlock();
+                    _temporary.Clear();
+                    shift = projected.GetVector(MarkShift);
+                    scale = projected.GetFloat(MarkScale);
+                }
+                else
+                    ReadCollimator(glass, material, out shift, out scale);
+
+                var eye = glass.transform.InverseTransformPoint(camera.transform.position);
+                if (!G33ReticleProjection.TryScaleMark(eye, glass.localBounds.center.y,
+                        0f, scale, multiplier, ref shift, out var adjusted))
+                    return null;
+
+                _temporary.SetFloat(MarkScale, adjusted);
+                _temporary.SetVector(MarkShift, shift);
+                if (projected != null)
+                    return _temporary;
+                Apply(glass);
+                return null;
+            }
         }
 
         private void CorrectEpicReticle(Camera camera, float multiplier)
@@ -203,15 +283,7 @@ namespace MakeMagnifierGreatAgain
 
             // Epic uses angular size on the visible child, independent of
             // the surrogate collimator and the sight's rail position.
-            if (multiplier != 1f)
-            {
-                ReadProperties(_epicReticle);
-                var size = _temporary.HasFloat(ReticleSize)
-                    ? _temporary.GetFloat(ReticleSize) : material.GetFloat(ReticleSize);
-                _temporary.SetFloat(ReticleSize, size * multiplier);
-                _changed = _epicReticle;
-                _epicReticle.SetPropertyBlock(_temporary, 0);
-            }
+            _mark.ScaleEpic(_epicReticle, multiplier);
 
             _rotated = mesh;
             _savedRotation = original;
@@ -244,12 +316,7 @@ namespace MakeMagnifierGreatAgain
                 _collimatorShader = material.shader;
             }
 
-            ReadProperties(glass);
-
-            var shift = _temporary.HasVector(MarkShift)
-                ? _temporary.GetVector(MarkShift) : material.GetVector(MarkShift);
-            var scale = _temporary.HasFloat(MarkScale)
-                ? _temporary.GetFloat(MarkScale) : material.GetFloat(MarkScale);
+            var properties = _mark.ReadCollimator(glass, material, out var shift, out var scale);
 
             var eye = glass.transform.InverseTransformPoint(camera.transform.position);
             var depth = 0f;
@@ -289,10 +356,9 @@ namespace MakeMagnifierGreatAgain
             if ((_railSlots.Count > 0 || multiplier != 1f) && G33ReticleProjection.TryScaleMark(
                     eye, glass.localBounds.center.y, _railSlots.Count > 0 ? RailDeltaY(glass) : 0f,
                     scale, multiplier, ref corrected, out var adjusted))
-                _temporary.SetFloat(MarkScale, adjusted);
-            _temporary.SetVector(MarkShift, corrected);
-            _changed = glass;
-            glass.SetPropertyBlock(_temporary, 0);
+                properties.SetFloat(MarkScale, adjusted);
+            properties.SetVector(MarkShift, corrected);
+            _mark.Apply(glass);
             BeginPass(camera, glass, depth, "CW FX/Collimator");
         }
 
@@ -349,11 +415,9 @@ namespace MakeMagnifierGreatAgain
             }
             if (_rotated != null)
                 _rotated.localRotation = _savedRotation;
-            if (_changed != null)
-                _changed.SetPropertyBlock(_saved.isEmpty ? null : _saved, 0);
+            _mark.Restore();
             _reprojected = null;
             _rotated = null;
-            _changed = null;
             _camera = null;
         }
     }

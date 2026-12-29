@@ -3991,6 +3991,10 @@ namespace MakeMagnifierGreatAgain
         private bool _collimatorWasEnabled;
         private bool _collimatorHidden;
         private SkeetIrG33ReticlePostProcess _reticlePostProcess;
+        private readonly G33FovCorrection.MarkOverride _g33Size = new G33FovCorrection.MarkOverride();
+        private bool _adaptedG33;
+        private CollimatorSight _sizeSight;
+        private MeshRenderer _epicMark;
         private DonorOpticalRendererState[] _donorOpticalRenderers =
             new DonorOpticalRendererState[0];
         private Material _transparentOpticalMaterial;
@@ -4000,6 +4004,7 @@ namespace MakeMagnifierGreatAgain
             ProceduralWeaponAnimation animation,
             SkeetIrSightSelectionPatch.FrontClipOnState state)
         {
+            _g33Size.Restore();
             DisableReticleOverlay();
             RestoreCollimator();
             RestoreRenderers();
@@ -4007,6 +4012,10 @@ namespace MakeMagnifierGreatAgain
             ReleaseDonorOpticalSuppression();
             _animation = animation;
             _state = state;
+            _sizeSight = null;
+            _epicMark = null;
+            _adaptedG33 = state.G33OneXChildAim != null
+                && EpicHighG33RuntimeState.IsAdaptedUnityG33(state.ChildCache);
 
             var cameraClass = CameraManager.Instance;
             var opticCamera = cameraClass != null
@@ -4054,6 +4063,7 @@ namespace MakeMagnifierGreatAgain
         {
             Camera.onPreCull -= OnCameraPreCull;
             Camera.onPostRender -= OnCameraPostRender;
+            _g33Size.Restore();
             DisableReticleOverlay();
             RestoreRenderers();
             RestoreCollimator();
@@ -4064,6 +4074,7 @@ namespace MakeMagnifierGreatAgain
         {
             Camera.onPreCull -= OnCameraPreCull;
             Camera.onPostRender -= OnCameraPostRender;
+            _g33Size.Restore();
             DisableReticleOverlay();
             RestoreRenderers();
             RestoreCollimator();
@@ -4080,6 +4091,7 @@ namespace MakeMagnifierGreatAgain
 
         private void OnCameraPreCull(Camera camera)
         {
+            _g33Size.Restore();
             var preCullCameraManager = CameraManager.Instance;
             if (_state != null
                 && camera != null
@@ -4097,6 +4109,7 @@ namespace MakeMagnifierGreatAgain
                 RestoreRenderers();
                 RestoreCollimator();
                 RestoreDonorOpticalMaterials();
+                ApplyG33Size(camera, preCullCameraManager);
                 return;
             }
 
@@ -4172,9 +4185,10 @@ namespace MakeMagnifierGreatAgain
             _renderersHidden = true;
             if (_state.G33OneXChildAim != null)
             {
+                var markProperties = ApplyG33Size(camera, cameraClass);
                 SuppressDonorOpticalMaterials();
                 HideCollimator();
-                EnableReticleOverlay(camera);
+                EnableReticleOverlay(camera, markProperties);
             }
         }
 
@@ -4189,13 +4203,66 @@ namespace MakeMagnifierGreatAgain
             if (cameraClass != null
                 && ReferenceEquals(cameraClass.OpticCameraManager.Camera, camera))
             {
+                _g33Size.Restore();
                 RestoreRenderers();
                 RestoreCollimator();
                 RestoreDonorOpticalMaterials();
             }
         }
 
-        private void EnableReticleOverlay(Camera camera)
+        private MaterialPropertyBlock ApplyG33Size(Camera camera, CameraManager manager)
+        {
+            if (_state?.G33OneXChildAim == null || _state.ThermalUsesSkeetOptic
+                || camera == null || manager == null || manager.OpticCameraManager == null
+                || camera != manager.OpticCameraManager.Camera
+                || !SkeetIrSightSelectionPatch.IsActiveFrontClipOnState(_animation, _state)
+                || !_animation.IsAiming || !_animation.FirstPersonPointOfView)
+                return null;
+
+            // The selected aim can be either proxy. The G33's own mode
+            // determines whether we're drawing its 3x image in both cases.
+            var optic = G33FovCorrection.CurrentMode(_state.ChildCache)?.OpticSight;
+            if (optic == null || optic != manager.OpticCameraManager.CurrentOpticSight)
+                return null;
+            var aim = NestedSightAimPatch.GetSelectedAim(_animation);
+            if (aim == null || (aim != _state.ChildAim && aim != _state.SkeetAim))
+                return null;
+
+            var multiplier = MakeMagnifierGreatAgainPlugin.ReticleSizeMultiplier(
+                EFT.GamePlayerOwner.MyPlayer, _adaptedG33);
+            if (multiplier == 1f)
+                return null;
+
+            var donor = _state.G33OneXChildAim.ScopePrefabCache;
+            var sight = G33FovCorrection.CurrentMode(donor)?.CollimatorSight;
+            if (sight == null && donor != null && donor.HasCollimators)
+                sight = donor.FirstCollimator;
+            if (_sizeSight != sight)
+            {
+                _sizeSight = sight;
+                _epicMark = sight != null ? G33FovCorrection.FindEpicReticle(sight.transform) : null;
+            }
+            // Epic's visible child is separate from the surrogate hidden for thermal.
+            if (_epicMark != null)
+            {
+                _g33Size.ScaleEpic(_epicMark, multiplier);
+                return null;
+            }
+
+            if (_state.ThermalActive)
+            {
+                return _state.ProjectedCollimatorMaterial != null
+                    ? _g33Size.ScaleClipOn(camera, _state.ProjectedCollimatorRenderer,
+                        _state.ProjectedCollimatorMaterial, multiplier)
+                    : null;
+            }
+
+            var renderer = sight != null && sight.CollimatorMeshRenderer != null
+                ? sight.CollimatorMeshRenderer : _state.ProjectedCollimatorRenderer;
+            return _g33Size.ScaleClipOn(camera, renderer, null, multiplier);
+        }
+
+        private void EnableReticleOverlay(Camera camera, MaterialPropertyBlock markProperties)
         {
             if (_state == null
                 || camera == null
@@ -4220,15 +4287,15 @@ namespace MakeMagnifierGreatAgain
                 _state.ProjectedCollimatorRenderer,
                 _state.ProjectedCollimatorMesh,
                 _state.ProjectedCollimatorMaterial,
-                _state.UsesNativeReticleProjection);
+                _state.UsesNativeReticleProjection,
+                markProperties);
 
             if (!_g33ProjectedReticleWasLogged)
             {
                 _g33ProjectedReticleWasLogged = true;
                 MakeMagnifierGreatAgainPlugin.LogInfo(
                     "Custom G33 thermal 3x now redraws the donor collimator "
-                    + "after the optic-camera thermal effect; its native mesh, "
-                    + "projection scale, position, and red color are preserved.");
+                    + "after the optic-camera thermal effect with the selected reticle size.");
             }
         }
 
@@ -4668,6 +4735,7 @@ namespace MakeMagnifierGreatAgain
         private Renderer _renderer;
         private Mesh _mesh;
         private Material _material;
+        private MaterialPropertyBlock _markProperties;
         private bool _useNativeScreenProjection;
         private CommandBuffer _drawBuffer;
 
@@ -4676,13 +4744,15 @@ namespace MakeMagnifierGreatAgain
             Renderer renderer,
             Mesh mesh,
             Material material,
-            bool useNativeScreenProjection)
+            bool useNativeScreenProjection,
+            MaterialPropertyBlock markProperties)
         {
             _owner = owner;
             _camera = GetComponent<Camera>();
             _renderer = renderer;
             _mesh = mesh;
             _material = material;
+            _markProperties = markProperties;
             _useNativeScreenProjection = useNativeScreenProjection;
             enabled = true;
         }
@@ -4695,6 +4765,7 @@ namespace MakeMagnifierGreatAgain
                 _renderer = null;
                 _mesh = null;
                 _material = null;
+                _markProperties = null;
                 _useNativeScreenProjection = false;
                 enabled = false;
             }
@@ -4744,7 +4815,7 @@ namespace MakeMagnifierGreatAgain
             _drawBuffer.DrawMesh(
                 _mesh,
                 _renderer.localToWorldMatrix,
-                _material);
+                _material, 0, -1, _markProperties);
             Graphics.ExecuteCommandBuffer(_drawBuffer);
         }
     }
